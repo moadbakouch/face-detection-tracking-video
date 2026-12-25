@@ -3,7 +3,7 @@
 Supports three modes:
 - ``clahe``: Contrast Limited Adaptive Histogram Equalization on the Y (luminance)
   channel of YCrCb. Preserves natural skin tones while normalizing harsh shadows
-  and uneven illumination.
+  and uneven illumination without over-amplifying sensor noise.
 - ``global``: Classic global histogram equalization on the Y channel of YCrCb.
 - ``none``: Pass-through without illumination normalization.
 """
@@ -25,7 +25,7 @@ class FramePreprocessor:
     def __init__(
         self,
         mode: PreprocessMode = "clahe",
-        clip_limit: float = 2.0,
+        clip_limit: float = 1.6,
         tile_grid_size: tuple[int, int] = (8, 8),
     ) -> None:
         if mode not in PREPROCESS_MODES:
@@ -61,3 +61,14 @@ class FramePreprocessor:
 
         merged = cv2.merge((y_eq, cr, cb))
         return cv2.cvtColor(merged, cv2.COLOR_YCrCb2BGR)
+
+    def apply_split_comparison(self, raw_frame: np.ndarray, processed_frame: np.ndarray) -> np.ndarray:
+        """Compose a left/right split-screen view (Raw vs Preprocessed) for live demos."""
+        h, w = raw_frame.shape[:2]
+        mid = w // 2
+        composed = raw_frame.copy()
+        composed[:, mid:] = processed_frame[:, mid:]
+
+        # Crisp vertical divider line
+        cv2.line(composed, (mid, 0), (mid, h), (230, 236, 246), 2, cv2.LINE_AA)
+        return composed

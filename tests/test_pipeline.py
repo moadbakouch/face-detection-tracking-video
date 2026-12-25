@@ -1,4 +1,4 @@
-"""Unit and end-to-end integration tests for the 4-phase Face Detection & Tracking pipeline."""
+"""Unit and end-to-end integration tests for the enhanced 4-phase Face Detection & Tracking pipeline."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
-from src.detector import Detection, FaceDetector
+from src.detector import Detection, FaceDetector, _nms_detections
 from src.pipeline import PipelineConfig, run_pipeline
 from src.preprocessing import FramePreprocessor
 from src.tracker import MultiFaceTracker, compute_iou
@@ -46,21 +46,49 @@ def test_preprocessing_cycle_mode() -> None:
     assert pre.cycle_mode() == "clahe"
 
 
+def test_preprocessing_split_comparison() -> None:
+    raw = _make_textured_frame()
+    pre = FramePreprocessor(mode="clahe")
+    proc = pre.apply(raw)
+    split = pre.apply_split_comparison(raw, proc)
+    assert split.shape == raw.shape
+    assert split.dtype == np.uint8
+
+
 def test_compute_iou() -> None:
     assert compute_iou((0, 0, 100, 100), (0, 0, 100, 100)) == pytest.approx(1.0)
     assert compute_iou((0, 0, 50, 50), (100, 100, 50, 50)) == pytest.approx(0.0)
     assert compute_iou((0, 0, 100, 100), (50, 0, 100, 100)) == pytest.approx(1.0 / 3.0)
 
 
+def test_nms_deduplicates_overlapping_detections() -> None:
+    dets = [
+        Detection(x=50, y=50, w=80, h=80, confidence=0.92),
+        Detection(x=54, y=52, w=78, h=80, confidence=0.71),
+        Detection(x=200, y=50, w=70, h=70, confidence=0.88),
+    ]
+    kept = _nms_detections(dets, iou_threshold=0.4)
+    assert len(kept) == 2
+    assert kept[0].confidence == pytest.approx(0.92)
+
+
+def test_detection_roll_degrees() -> None:
+    lm = ((100, 100), (140, 100), (120, 120), (108, 135), (132, 135))
+    det = Detection(x=80, y=70, w=80, h=90, confidence=0.95, landmarks=lm)
+    assert det.roll_degrees == pytest.approx(0.0, abs=0.1)
+
+
 @pytest.mark.parametrize("tracker_type", ["kcf", "csrt"])
 def test_multi_face_tracker_persists_id_and_trajectory(tracker_type: str) -> None:
     tracker = MultiFaceTracker(tracker_type=tracker_type)
     frame0 = _make_textured_frame(obj_x=60, obj_y=80)
-    det0 = Detection(x=60, y=80, w=64, h=64, confidence=0.95)
+    lm0 = ((82, 104), (102, 104), (92, 114), (84, 124), (100, 124))
+    det0 = Detection(x=60, y=80, w=64, h=64, confidence=0.95, landmarks=lm0)
 
     tracks = tracker.update_with_detections(frame0, [det0], frame_idx=0, record_history=True)
     assert len(tracks) == 1
     tid = tracks[0].track_id
+    assert tracks[0].landmarks == lm0
 
     # Move target smoothly across 8 frames
     for idx in range(1, 9):
@@ -69,6 +97,7 @@ def test_multi_face_tracker_persists_id_and_trajectory(tracker_type: str) -> Non
         assert len(tracks) == 1
         assert tracks[0].track_id == tid
         assert tracks[0].source == "TRACK"
+        assert tracks[0].landmarks is not None
 
     # Re-detect at final position and verify same persistent ID is preserved
     final_x, final_y = 60 + 8 * 4, 80 + 8 * 2
@@ -81,6 +110,25 @@ def test_multi_face_tracker_persists_id_and_trajectory(tracker_type: str) -> Non
     assert len(tracker.history_log) == 10
 
 
+def test_short_term_reid_recovers_id_after_brief_occlusion() -> None:
+    tracker = MultiFaceTracker(tracker_type="kcf", max_lost_frames=2, reid_memory_frames=60)
+    frame = _make_textured_frame(obj_x=80, obj_y=70)
+    det = Detection(x=80, y=70, w=64, h=64, confidence=0.95)
+
+    tracks = tracker.update_with_detections(frame, [det], frame_idx=0)
+    original_id = tracks[0].track_id
+
+    # Simulate brief occlusion (empty detections until pruned into Re-ID gallery)
+    for fidx in range(1, 5):
+        tracker.update_with_detections(frame, [], frame_idx=fidx)
+    assert len(tracker.tracks) == 0
+
+    # Face reappears nearby -> should recover original Face ID
+    recovered = tracker.update_with_detections(frame, [det], frame_idx=6)
+    assert len(recovered) == 1
+    assert recovered[0].track_id == original_id
+
+
 def test_detectors_load_and_run() -> None:
     frame = _make_textured_frame()
     for det_type in ("dnn", "yunet", "haar"):
@@ -89,22 +137,36 @@ def test_detectors_load_and_run() -> None:
         assert isinstance(results, list)
 
 
-def test_visualizer_renders_without_mutating_input() -> None:
-    frame = _make_textured_frame()
+@pytest.mark.parametrize("size", [(320, 240), (1280, 720)])
+def test_visualizer_renders_without_mutating_input(size: tuple[int, int]) -> None:
+    w, h = size
+    frame = _make_textured_frame(width=w, height=h, obj_x=80, obj_y=70)
     original = frame.copy()
+    lm = ((102, 94), (122, 94), (112, 104), (104, 114), (120, 114))
     tracker = MultiFaceTracker(tracker_type="kcf")
     tracks = tracker.update_with_detections(
-        frame, [Detection(x=80, y=70, w=64, h=64, confidence=0.92)], frame_idx=0
+        frame, [Detection(x=80, y=70, w=64, h=64, confidence=0.92, landmarks=lm)], frame_idx=0
     )
-    rendered = draw_tracks(frame, tracks)
+    rendered = draw_tracks(frame, tracks, show_landmarks=True, privacy_blur=True)
     rendered = draw_hud(
         rendered,
-        fps=60.0,
-        detector_label="ResNet-10 SSD (DNN)",
+        fps=58.4,
+        detector_label="YuNet (ONNX + 5-pt)",
         tracker_type="kcf",
         preprocess_mode="clahe",
         active_faces=len(tracks),
-        frame_idx=0,
+        frame_idx=12,
+        fps_history=[30.0, 42.5, 55.0, 58.4],
+        unique_faces=1,
+        camera_label="CAM 1",
+        is_recording=True,
+        recording_seconds=4.2,
+        split_view=True,
+        toast_text="Privacy Blur: ON",
+        tracks=tracks,
+        clean_frame=frame,
+        show_inspector=True,
+        privacy_blur=True,
     )
     assert rendered.shape == frame.shape
     assert np.array_equal(frame, original)

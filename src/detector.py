@@ -2,17 +2,17 @@
 
 Provides three lightweight, publicly pretrained face detectors that run smoothly
 on CPU (including Apple Silicon M-series):
-- ``dnn``: OpenCV ResNet-10 SSD (FP16 Caffe model, ~5.2 MB) — the exact DNN model
-  specified in Sujet 3. On OpenCV 5.x (which removed Caffe support), it gracefully
-  falls back to YuNet ONNX with a warning so the app never crashes.
 - ``yunet``: OpenCV Zoo YuNet (ONNX, ~228 KB) — ultra-lightweight modern DNN face
-  detector supported natively in both OpenCV 4.8+ and OpenCV 5.x.
-- ``haar``: OpenCV Haar Cascade frontal face classifier (bundled with OpenCV) —
-  classic lightweight baseline.
+  detector with 5-point facial landmarks (eyes, nose, mouth corners) and head roll.
+- ``dnn``: OpenCV ResNet-10 SSD (FP16 Caffe model, ~5.2 MB) — classic OpenCV DNN
+  face detector with NMS deduplication. Gracefully falls back to YuNet on OpenCV 5.x.
+- ``haar``: OpenCV Haar Cascade frontal face classifier (bundled with OpenCV) with
+  NMS deduplication — classic lightweight baseline.
 """
 
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,23 +22,36 @@ import cv2
 import numpy as np
 
 DetectorType = Literal["dnn", "yunet", "haar"]
-DETECTOR_CYCLE: tuple[DetectorType, ...] = ("dnn", "yunet", "haar")
+DETECTOR_CYCLE: tuple[DetectorType, ...] = ("yunet", "dnn", "haar")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROTOTXT = PROJECT_ROOT / "models" / "deploy.prototxt"
 DEFAULT_CAFFEMODEL = PROJECT_ROOT / "models" / "res10_300x300_ssd_iter_140000_fp16.caffemodel"
 DEFAULT_YUNET = PROJECT_ROOT / "models" / "face_detection_yunet_2023mar.onnx"
 
+Landmarks5 = tuple[
+    tuple[int, int],
+    tuple[int, int],
+    tuple[int, int],
+    tuple[int, int],
+    tuple[int, int],
+]
+
 
 @dataclass(frozen=True)
 class Detection:
-    """Single detected face bounding box in ``(x, y, w, h)`` pixel coordinates."""
+    """Single detected face bounding box in ``(x, y, w, h)`` pixel coordinates.
+
+    When produced by YuNet, ``landmarks`` carries the 5 facial keypoints:
+    ``(right_eye, left_eye, nose_tip, right_mouth, left_mouth)``.
+    """
 
     x: int
     y: int
     w: int
     h: int
     confidence: float
+    landmarks: Landmarks5 | None = None
 
     @property
     def bbox(self) -> tuple[int, int, int, int]:
@@ -47,6 +60,21 @@ class Detection:
     @property
     def center(self) -> tuple[int, int]:
         return (self.x + self.w // 2, self.y + self.h // 2)
+
+    @property
+    def roll_degrees(self) -> float | None:
+        """Estimated head roll angle in degrees from the eye landmarks."""
+        if not self.landmarks or len(self.landmarks) < 2:
+            return None
+        (rx, ry), (lx, ly) = self.landmarks[0], self.landmarks[1]
+        dx = lx - rx
+        dy = ly - ry
+        if dx == 0 and dy == 0:
+            return 0.0
+        # Ensure left-to-right orientation regardless of mirroring
+        if dx < 0:
+            dx, dy = -dx, -dy
+        return math.degrees(math.atan2(dy, dx))
 
 
 def _clamp_box(x1: int, y1: int, x2: int, y2: int, width: int, height: int) -> tuple[int, int, int, int] | None:
@@ -61,17 +89,31 @@ def _clamp_box(x1: int, y1: int, x2: int, y2: int, width: int, height: int) -> t
     return (x1, y1, w, h)
 
 
+def _nms_detections(detections: list[Detection], iou_threshold: float = 0.4) -> list[Detection]:
+    """Suppress overlapping duplicate detections using Non-Maximum Suppression."""
+    if len(detections) <= 1:
+        return detections
+    boxes = [[d.x, d.y, d.w, d.h] for d in detections]
+    scores = [float(d.confidence) for d in detections]
+    indices = cv2.dnn.NMSBoxes(boxes, scores, score_threshold=0.0, nms_threshold=iou_threshold)
+    if len(indices) == 0:
+        return []
+    flat = [int(i) for i in np.asarray(indices).flatten()]
+    return [detections[i] for i in flat]
+
+
 class FaceDetector:
-    """Unified wrapper around ResNet-10 SSD (Caffe), YuNet (ONNX), and Haar Cascade."""
+    """Unified wrapper around YuNet (ONNX + 5-pt landmarks), ResNet-10 SSD (Caffe), and Haar Cascade."""
 
     def __init__(
         self,
-        detector_type: DetectorType = "dnn",
+        detector_type: DetectorType = "yunet",
         confidence_threshold: float = 0.55,
         prototxt_path: Path | str = DEFAULT_PROTOTXT,
         caffemodel_path: Path | str = DEFAULT_CAFFEMODEL,
         yunet_path: Path | str = DEFAULT_YUNET,
         min_face_size: tuple[int, int] = (36, 36),
+        nms_threshold: float = 0.38,
     ) -> None:
         if detector_type not in DETECTOR_CYCLE:
             raise ValueError(f"Unsupported detector_type '{detector_type}'. Use one of {DETECTOR_CYCLE}.")
@@ -81,6 +123,7 @@ class FaceDetector:
         self.caffemodel_path = Path(caffemodel_path)
         self.yunet_path = Path(yunet_path)
         self.min_face_size = min_face_size
+        self.nms_threshold = nms_threshold
 
         self._net: cv2.dnn.Net | None = None
         self._yunet: cv2.FaceDetectorYN | None = None
@@ -124,7 +167,7 @@ class FaceDetector:
                 "",
                 input_size,
                 score_threshold=self.confidence_threshold,
-                nms_threshold=0.3,
+                nms_threshold=self.nms_threshold,
                 top_k=5000,
             )
             self._yunet_input_size = input_size
@@ -151,7 +194,7 @@ class FaceDetector:
             self._load_haar()
 
     def toggle(self) -> DetectorType:
-        """Cycle between ResNet-10 SSD (DNN), YuNet (ONNX), and Haar Cascade live."""
+        """Cycle between YuNet (ONNX), ResNet-10 SSD (DNN), and Haar Cascade live."""
         available: tuple[DetectorType, ...] = (
             DETECTOR_CYCLE if hasattr(cv2.dnn, "readNetFromCaffe") else ("yunet", "haar")
         )
@@ -161,7 +204,7 @@ class FaceDetector:
         return self.detector_type
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
-        """Detect faces in a BGR frame and return a list of :class:`Detection`."""
+        """Detect faces in a BGR frame and return deduplicated :class:`Detection` objects."""
         if self.detector_type == "dnn":
             return self._detect_dnn(frame)
         if self.detector_type == "yunet":
@@ -196,7 +239,7 @@ class FaceDetector:
             if clamped is not None:
                 x, y, w, h = clamped
                 detections.append(Detection(x=x, y=y, w=w, h=h, confidence=confidence))
-        return detections
+        return _nms_detections(detections, iou_threshold=self.nms_threshold)
 
     def _detect_yunet(self, frame: np.ndarray) -> list[Detection]:
         height, width = frame.shape[:2]
@@ -214,7 +257,19 @@ class FaceDetector:
             clamped = _clamp_box(x, y, x + w, y + h, width, height)
             if clamped is not None:
                 cx, cy, cw, ch = clamped
-                detections.append(Detection(x=cx, y=cy, w=cw, h=ch, confidence=confidence))
+                landmarks: Landmarks5 | None = None
+                if len(row) >= 14:
+                    pts = tuple(
+                        (
+                            max(0, min(width - 1, int(round(row[4 + k * 2])))),
+                            max(0, min(height - 1, int(round(row[5 + k * 2])))),
+                        )
+                        for k in range(5)
+                    )
+                    landmarks = pts  # type: ignore[assignment]
+                detections.append(
+                    Detection(x=cx, y=cy, w=cw, h=ch, confidence=confidence, landmarks=landmarks)
+                )
         return detections
 
     def _detect_haar(self, frame: np.ndarray) -> list[Detection]:
@@ -234,12 +289,12 @@ class FaceDetector:
             if clamped is not None:
                 cx, cy, cw, ch = clamped
                 detections.append(Detection(x=cx, y=cy, w=cw, h=ch, confidence=1.0))
-        return detections
+        return _nms_detections(detections, iou_threshold=self.nms_threshold)
 
     @property
     def label(self) -> str:
         if self.detector_type == "dnn":
             return "ResNet-10 SSD (DNN)"
         if self.detector_type == "yunet":
-            return "YuNet (ONNX DNN)"
+            return "YuNet (ONNX + 5-pt)"
         return "Haar Cascade"

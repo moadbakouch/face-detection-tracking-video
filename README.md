@@ -81,11 +81,18 @@ Add `--no-display` for headless batch processing.
 | Key | Action |
 |---|---|
 | `e` | Cycle preprocessing (**CLAHE** → **Global Histogram Equalization** → **Off**) |
-| `d` | Switch detector (**ResNet-10 SSD** → **YuNet ONNX** → **Haar Cascade**) |
+| `d` | Switch detector (**YuNet ONNX + 5-pt Landmarks** → **ResNet-10 SSD** → **Haar Cascade**) |
 | `t` | Toggle tracker (**KCF** ↔ **CSRT**) |
+| `v` | Switch live camera index (`0` ↔ `1`, e.g. MacBook Pro Camera vs Continuity Camera) |
+| `l` | Toggle 5-point facial landmarks & head roll overlay |
+| `p` | Toggle real-time elliptical face privacy blur |
+| `b` | Toggle Before/After split-screen lighting comparison |
+| `w` | Start / Stop live annotated MP4 video recording (`outputs/recording_*.mp4`) |
+| `i` | Toggle top-right live face thumbnail inspector cards |
+| `h` | Toggle HUD visibility (clean full-frame view) |
 | `c` | Clear trajectory trails |
 | `r` | Reset tracks and force immediate re-detection |
-| `s` | Save PNG snapshot of the current annotated frame |
+| `s` | Save high-res PNG snapshot (`outputs/snapshot_*.png`) |
 | `q` / `ESC` | Quit |
 
 ---

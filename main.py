@@ -2,11 +2,15 @@
 """CLI Entry Point — Real-Time Face Detection and Tracking in Video.
 
 Examples:
-    # Live MacBook Pro webcam (ResNet-10 SSD + KCF + CLAHE)
+    # Live MacBook Pro webcam (YuNet 5-pt DNN + KCF + Kalman + CLAHE, 1280p HD)
     python main.py
 
-    # Use CSRT tracker and Haar Cascade detector
-    python main.py --detector haar --tracker csrt
+    # Use ResNet-10 SSD detector with CSRT tracker
+    python main.py --detector dnn --tracker csrt
+
+    # Start with privacy blur or Before/After lighting split view
+    python main.py --privacy-blur
+    python main.py --split-view
 
     # Process a video file, save annotated output and export trajectories CSV
     python main.py --source video.mp4 --output outputs/tracked.mp4 --export-csv outputs/trajectories.csv --no-display
@@ -25,7 +29,7 @@ def parse_source(value: str) -> int | str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Real-time Face Detection and Tracking in Video (OpenCV ResNet-10 SSD / Haar + KCF / CSRT)."
+        description="Real-time Face Detection and Tracking in Video (YuNet / ResNet-10 SSD / Haar + KCF / CSRT + Kalman)."
     )
     parser.add_argument(
         "--source",
@@ -34,9 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--detector",
-        choices=("dnn", "yunet", "haar"),
-        default="dnn",
-        help="Face detector: 'dnn' (ResNet-10 SSD FP16), 'yunet' (228 KB ONNX DNN), or 'haar' (Haar Cascade).",
+        choices=("yunet", "dnn", "haar"),
+        default="yunet",
+        help="Face detector: 'yunet' (228 KB ONNX + 5-pt landmarks, default), 'dnn' (ResNet-10 SSD), or 'haar'.",
     )
     parser.add_argument(
         "--tracker",
@@ -59,14 +63,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--detect-interval",
         type=int,
-        default=15,
-        help="Run detector every N frames to discover new faces and correct drift (default: 15).",
+        default=12,
+        help="Run detector every N frames to discover new faces and correct drift (default: 12).",
     )
     parser.add_argument(
         "--width",
         type=int,
-        default=960,
-        help="Max processing frame width in pixels; 0 disables resizing (default: 960).",
+        default=1280,
+        help="Max display frame width in pixels; 0 disables resizing (default: 1280).",
+    )
+    parser.add_argument(
+        "--process-width",
+        type=int,
+        default=640,
+        help="Working width for detection/tracking while rendering at full display resolution (default: 640).",
     )
     parser.add_argument(
         "--max-lost",
@@ -89,6 +99,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--export-csv",
         default=None,
         help="Optional path to export per-frame face bounding boxes & trajectory CSV.",
+    )
+    parser.add_argument(
+        "--no-landmarks",
+        action="store_true",
+        help="Hide 5-point facial landmarks overlay.",
+    )
+    parser.add_argument(
+        "--privacy-blur",
+        action="store_true",
+        help="Start with real-time elliptical face privacy blur enabled.",
+    )
+    parser.add_argument(
+        "--split-view",
+        action="store_true",
+        help="Start with Before/After lighting equalization split-screen comparison.",
+    )
+    parser.add_argument(
+        "--no-inspector",
+        action="store_true",
+        help="Hide top-right live face thumbnail inspector cards.",
+    )
+    parser.add_argument(
+        "--no-mirror",
+        action="store_true",
+        help="Disable horizontal mirroring for live webcam preview.",
     )
     parser.add_argument(
         "--no-display",
@@ -114,12 +149,18 @@ def main() -> None:
         confidence=args.confidence,
         detect_interval=args.detect_interval,
         max_width=args.width,
+        process_width=args.process_width,
         max_lost_frames=args.max_lost,
         trajectory_length=args.trail_length,
         output_video=args.output,
         export_csv=args.export_csv,
         display=not args.no_display,
         max_frames=args.max_frames,
+        show_landmarks=not args.no_landmarks,
+        privacy_blur=args.privacy_blur,
+        split_view=args.split_view,
+        show_inspector=not args.no_inspector,
+        mirror_webcam=not args.no_mirror,
     )
     stats = run_pipeline(config)
     print(
