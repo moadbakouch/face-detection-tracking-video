@@ -23,11 +23,11 @@ from src.visualizer import draw_hud, draw_tracks
 @dataclass
 class PipelineConfig:
     source: str | int = 0
-    detector: DetectorType = "yunet"
+    detector: DetectorType = "hybrid"
     tracker: TrackerType = "kcf"
     preprocess: PreprocessMode = "clahe"
     confidence: float = 0.55
-    detect_interval: int = 12
+    detect_interval: int = 6
     max_width: int = 1280
     process_width: int = 640
     max_lost_frames: int = 12
@@ -211,6 +211,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineStats:
         tracker_type=config.tracker,
         max_lost_frames=config.max_lost_frames,
         trajectory_length=config.trajectory_length,
+        spawn_confidence=config.confidence,
     )
 
     cap, active_source = open_video_source(config.source, preferred_width=config.max_width)
@@ -292,15 +293,22 @@ def run_pipeline(config: PipelineConfig) -> PipelineStats:
             # Phase 1: Preprocessing (Histogram Equalization)
             work_processed = preprocessor.apply(work_raw)
 
-            # Phase 2 & 3 & 4: Periodic Detection + Continuous Kalman-smoothed Tracking
+            # Phase 2 & 3 & 4: Periodic Detection + Immediate Lost-Track Rescue + Kalman Tracking
+            has_lost_track = any(t.lost_frames > 0 for t in multi_tracker.tracks.values())
             should_detect = (
                 force_detect
                 or frame_idx % max(1, config.detect_interval) == 0
                 or len(multi_tracker.tracks) == 0
+                or has_lost_track
             )
 
             if should_detect:
-                detections = detector.detect(work_processed)
+                hysteresis_floor = max(0.42, config.confidence - 0.12) if multi_tracker.tracks else config.confidence
+                detections = detector.detect(
+                    work_processed,
+                    expected_faces=len(multi_tracker.tracks),
+                    min_confidence=hysteresis_floor,
+                )
                 tracks = multi_tracker.update_with_detections(
                     work_processed, detections, frame_idx=frame_idx, record_history=record_history
                 )

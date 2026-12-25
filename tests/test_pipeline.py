@@ -9,7 +9,14 @@ import cv2
 import numpy as np
 import pytest
 
-from src.detector import Detection, FaceDetector, _nms_detections
+from src.detector import (
+    Detection,
+    FaceDetector,
+    _enhance_low_light,
+    _fuse_detections,
+    _is_valid_face_geometry,
+    _nms_detections,
+)
 from src.pipeline import PipelineConfig, run_pipeline
 from src.preprocessing import FramePreprocessor
 from src.tracker import MultiFaceTracker, compute_iou
@@ -131,10 +138,62 @@ def test_short_term_reid_recovers_id_after_brief_occlusion() -> None:
 
 def test_detectors_load_and_run() -> None:
     frame = _make_textured_frame()
-    for det_type in ("dnn", "yunet", "haar"):
+    for det_type in ("hybrid", "dnn", "yunet", "haar"):
         detector = FaceDetector(detector_type=det_type)
         results = detector.detect(frame)
         assert isinstance(results, list)
+
+
+def test_hybrid_fusion_preserves_landmarks_and_rescues_secondary() -> None:
+    lm = ((100, 100), (130, 100), (115, 118), (105, 132), (125, 132))
+    primary = [Detection(x=80, y=70, w=70, h=85, confidence=0.82, landmarks=lm)]
+    secondary = [
+        Detection(x=82, y=72, w=72, h=86, confidence=0.88),
+        Detection(x=240, y=90, w=64, h=76, confidence=0.79),  # profile rescue face
+    ]
+    fused = _fuse_detections(primary, secondary)
+    assert len(fused) == 2
+    with_lm = [d for d in fused if d.landmarks is not None]
+    assert len(with_lm) == 1
+    assert with_lm[0].confidence > 0.88
+
+
+def test_face_geometry_filter_and_low_light_rescue() -> None:
+    # Valid face box
+    assert _is_valid_face_geometry((80, 60, 100, 120), 640, 360)
+    # Invalid extreme aspect ratio
+    assert not _is_valid_face_geometry((10, 10, 260, 40), 640, 360)
+    # Invalid full-frame artifact
+    assert not _is_valid_face_geometry((0, 0, 635, 355), 640, 360)
+    # Invalid upside-down landmarks (mouth above eyes)
+    bad_lm = ((110, 150), (150, 150), (130, 130), (115, 90), (145, 90))
+    assert not _is_valid_face_geometry((80, 60, 100, 120), 640, 360, landmarks=bad_lm)
+
+    dark = np.full((64, 64, 3), 25, dtype=np.uint8)
+    lifted = _enhance_low_light(dark)
+    assert float(lifted.mean()) > float(dark.mean()) * 1.5
+
+    bright = np.full((64, 64, 3), 140, dtype=np.uint8)
+    assert _enhance_low_light(bright) is bright
+
+
+def test_tracker_confidence_hysteresis() -> None:
+    tracker = MultiFaceTracker(tracker_type="kcf", spawn_confidence=0.60)
+    frame = _make_textured_frame(obj_x=80, obj_y=70)
+    # Borderline detection below spawn_confidence should NOT create a new ID
+    weak_det = Detection(x=80, y=70, w=64, h=64, confidence=0.48)
+    assert tracker.update_with_detections(frame, [weak_det], frame_idx=0) == []
+
+    # Strong detection spawns ID #1
+    strong_det = Detection(x=80, y=70, w=64, h=64, confidence=0.85)
+    tracks = tracker.update_with_detections(frame, [strong_det], frame_idx=1)
+    assert len(tracks) == 1
+    tid = tracks[0].track_id
+
+    # Existing track stays locked even when confidence dips to 0.48
+    tracks = tracker.update_with_detections(frame, [weak_det], frame_idx=2)
+    assert len(tracks) == 1
+    assert tracks[0].track_id == tid
 
 
 @pytest.mark.parametrize("size", [(320, 240), (1280, 720)])

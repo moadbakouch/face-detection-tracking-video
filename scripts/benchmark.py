@@ -61,7 +61,7 @@ def main() -> None:
         tmp_dir = tempfile.TemporaryDirectory()
         video_path = generate_synthetic_video(Path(tmp_dir.name) / "synthetic.mp4", num_frames=args.frames)
 
-    detectors = ("dnn", "yunet", "haar") if hasattr(cv2.dnn, "readNetFromCaffe") else ("yunet", "haar")
+    detectors = ("hybrid", "yunet", "dnn", "haar") if hasattr(cv2.dnn, "readNetFromCaffe") else ("yunet", "haar")
     trackers = ("kcf", "csrt")
 
     print(f"Benchmarking on `{video_path.name}` (up to {args.frames} frames, detect_interval={args.detect_interval}):\n")

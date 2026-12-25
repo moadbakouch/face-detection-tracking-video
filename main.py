@@ -38,9 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--detector",
-        choices=("yunet", "dnn", "haar"),
-        default="yunet",
-        help="Face detector: 'yunet' (228 KB ONNX + 5-pt landmarks, default), 'dnn' (ResNet-10 SSD), or 'haar'.",
+        choices=("hybrid", "yunet", "dnn", "haar"),
+        default="hybrid",
+        help="Face detector: 'hybrid' (YuNet + ResNet-10 SSD adaptive fusion, default), 'yunet', 'dnn', or 'haar'.",
     )
     parser.add_argument(
         "--tracker",
@@ -63,8 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--detect-interval",
         type=int,
-        default=12,
-        help="Run detector every N frames to discover new faces and correct drift (default: 12).",
+        default=6,
+        help="Run detector every N frames to discover new faces and correct drift (default: 6).",
     )
     parser.add_argument(
         "--width",

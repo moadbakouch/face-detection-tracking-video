@@ -81,7 +81,7 @@ Add `--no-display` for headless batch processing.
 | Key | Action |
 |---|---|
 | `e` | Cycle preprocessing (**CLAHE** → **Global Histogram Equalization** → **Off**) |
-| `d` | Switch detector (**YuNet ONNX + 5-pt Landmarks** → **ResNet-10 SSD** → **Haar Cascade**) |
+| `d` | Switch detector (**Hybrid YuNet + SSD** → **YuNet ONNX** → **ResNet-10 SSD** → **Haar Cascade**) |
 | `t` | Toggle tracker (**KCF** ↔ **CSRT**) |
 | `v` | Switch live camera index (`0` ↔ `1`, e.g. MacBook Pro Camera vs Continuity Camera) |
 | `l` | Toggle 5-point facial landmarks & head roll overlay |

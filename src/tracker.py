@@ -108,11 +108,12 @@ def _compute_appearance_hist(frame: np.ndarray, bbox: tuple[int, int, int, int])
 
 
 def _compare_appearance(hist_a: np.ndarray | None, hist_b: np.ndarray | None) -> float:
-    """Return similarity in [0, 1] between two HSV histograms."""
+    """Return similarity in [0, 1] blending HSV histogram correlation and Bhattacharyya distance."""
     if hist_a is None or hist_b is None:
         return 0.0
-    corr = float(cv2.compareHist(hist_a, hist_b, cv2.HISTCMP_CORREL))
-    return max(0.0, min(1.0, (corr + 1.0) * 0.5))
+    corr = max(0.0, min(1.0, (float(cv2.compareHist(hist_a, hist_b, cv2.HISTCMP_CORREL)) + 1.0) * 0.5))
+    bhatt = max(0.0, min(1.0, 1.0 - float(cv2.compareHist(hist_a, hist_b, cv2.HISTCMP_BHATTACHARYYA))))
+    return 0.60 * corr + 0.40 * bhatt
 
 
 class _BBoxKalman:
@@ -270,11 +271,12 @@ class MultiFaceTracker:
     def __init__(
         self,
         tracker_type: TrackerType = "kcf",
-        iou_threshold: float = 0.25,
+        iou_threshold: float = 0.22,
         max_lost_frames: int = 12,
         trajectory_length: int = 64,
-        reid_memory_frames: int = 120,
-        reid_threshold: float = 0.80,
+        reid_memory_frames: int = 240,
+        reid_threshold: float = 0.68,
+        spawn_confidence: float = 0.55,
     ) -> None:
         if tracker_type not in ("kcf", "csrt"):
             raise ValueError(f"Unsupported tracker_type '{tracker_type}'. Use 'kcf' or 'csrt'.")
@@ -284,6 +286,7 @@ class MultiFaceTracker:
         self.trajectory_length = trajectory_length
         self.reid_memory_frames = reid_memory_frames
         self.reid_threshold = reid_threshold
+        self.spawn_confidence = spawn_confidence
 
         self._next_id = 1
         self.tracks: dict[int, FaceTrack] = {}
@@ -349,8 +352,8 @@ class MultiFaceTracker:
             lx, ly, lw, lh = entry.last_bbox
             lcx, lcy = lx + lw // 2, ly + lh // 2
             dist = ((det.center[0] - lcx) ** 2 + (det.center[1] - lcy) ** 2) ** 0.5
-            spatial_bonus = max(0.0, 1.0 - dist / (0.65 * frame_diag))
-            combined = 0.78 * app_sim + 0.22 * spatial_bonus
+            spatial_bonus = max(0.0, 1.0 - dist / (0.85 * frame_diag))
+            combined = 0.72 * app_sim + 0.28 * spatial_bonus
             if combined >= best_score:
                 best_score = combined
                 best_entry = entry
@@ -447,11 +450,17 @@ class MultiFaceTracker:
         for det_idx, det in enumerate(detections):
             if det_idx in matched_det_indices:
                 continue
+
+            recovered = self._try_reidentify(det, det_hists[det_idx], frame.shape)
+            # Confidence hysteresis: allow lower-confidence detections to recover an existing ID,
+            # but require >= spawn_confidence to mint a brand-new Face ID
+            if recovered is None and det.confidence < self.spawn_confidence:
+                continue
+
             tracker = self._init_tracker(frame, det.bbox)
             if tracker is None:
                 continue
 
-            recovered = self._try_reidentify(det, det_hists[det_idx], frame.shape)
             if recovered is not None:
                 tid = recovered.track_id
                 trail = recovered.trajectory
